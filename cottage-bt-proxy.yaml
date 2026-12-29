@@ -1,0 +1,28 @@
+esphome:
+  name: cottage-bt-proxy
+  friendly_name: Cottage Bluetooth Proxy
+
+esp32:
+  variant: esp32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+wifi:
+  ssid: !secret cottage_wifi_ssid
+  password: !secret cottage_wifi_password
+
+logger:
+
+api:
+  encryption:
+    key: !secret cottage_bt_proxy_api_key
+
+ota:
+  - platform: esphome
+    password: !secret cottage_bt_proxy_ota_password
+
+esp32_ble_tracker:
+
+bluetooth_proxy:
+  active: true
