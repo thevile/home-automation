@@ -4,6 +4,11 @@ This directory contains version-controlled Home Assistant configuration. It
 does not contain Home Assistant backups, `.storage`, databases, logs, or
 secrets.
 
+## Access over NetBird
+
+With NetBird connected, open `http://100.74.220.75:8123`. For the repository’s
+Home Assistant API scripts, pass `--url http://100.74.220.75:8123`.
+
 ## Enable packages
 
 Copy `packages/` into the Home Assistant configuration directory and ensure
