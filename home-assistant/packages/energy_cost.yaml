@@ -14,6 +14,10 @@
 # evenly over the day would have cost minus what it did cost. It is computed
 # per day and summed, because over a month or year it would mostly measure
 # that winter (heavy use) is expensive, not when in the day power is used.
+#
+# The spot price is the Nord Pool price with VAT but without the additional
+# costs (distribution, electricity tax, retailer margin). Its realized price
+# prices each meter update at the current spot price, like the Energy cost sensor.
 
 template:
   - sensor:
@@ -23,6 +27,16 @@ template:
         state_class: measurement
         state: "{{ states('sensor.nordpool_kwh_fi_eur_3_10_0255') }}"
         availability: "{{ has_value('sensor.nordpool_kwh_fi_eur_3_10_0255') }}"
+      - name: Electricity spot price
+        unique_id: electricity_spot_price
+        unit_of_measurement: EUR/kWh
+        state_class: measurement
+        state: >
+          {{ (states('sensor.nordpool_kwh_fi_eur_3_10_0255') | float
+              - state_attr('sensor.nordpool_kwh_fi_eur_3_10_0255', 'additional_costs_current_hour') | float) | round(5) }}
+        availability: >
+          {{ has_value('sensor.nordpool_kwh_fi_eur_3_10_0255')
+             and state_attr('sensor.nordpool_kwh_fi_eur_3_10_0255', 'additional_costs_current_hour') | is_number }}
       - name: Electricity price available
         unique_id: electricity_price_available
         state: "{{ 1 if has_value('sensor.electricity_price_all_in') else 0 }}"
@@ -40,6 +54,20 @@ template:
         state_class: measurement
         state: >
           {{ (states('sensor.electricity_price_hours_month') | float / states('sensor.electricity_price_available_hours_month') | float * 100) | round(2) }}
+        availability: "{{ states('sensor.electricity_price_available_hours_month') | float(0) > 0 }}"
+      - name: Electricity realized spot price this month
+        unique_id: electricity_realized_spot_price_month
+        unit_of_measurement: c/kWh
+        state_class: measurement
+        state: >
+          {{ (states('sensor.electricity_spot_cost_month') | float / states('sensor.grid_import_month') | float * 100) | round(2) }}
+        availability: "{{ states('sensor.grid_import_month') | float(0) > 0 and has_value('sensor.electricity_spot_cost_month') }}"
+      - name: Electricity average spot price this month
+        unique_id: electricity_average_spot_price_month
+        unit_of_measurement: c/kWh
+        state_class: measurement
+        state: >
+          {{ (states('sensor.electricity_spot_price_hours_month') | float / states('sensor.electricity_price_available_hours_month') | float * 100) | round(2) }}
         availability: "{{ states('sensor.electricity_price_available_hours_month') | float(0) > 0 }}"
       - name: Electricity timing saving today
         unique_id: electricity_timing_saving_today
@@ -71,6 +99,20 @@ template:
         state: >
           {{ (states('sensor.electricity_price_hours_year') | float / states('sensor.electricity_price_available_hours_year') | float * 100) | round(2) }}
         availability: "{{ states('sensor.electricity_price_available_hours_year') | float(0) > 0 }}"
+      - name: Electricity realized spot price this year
+        unique_id: electricity_realized_spot_price_year
+        unit_of_measurement: c/kWh
+        state_class: measurement
+        state: >
+          {{ (states('sensor.electricity_spot_cost_year') | float / states('sensor.grid_import_year') | float * 100) | round(2) }}
+        availability: "{{ states('sensor.grid_import_year') | float(0) > 0 and has_value('sensor.electricity_spot_cost_year') }}"
+      - name: Electricity average spot price this year
+        unique_id: electricity_average_spot_price_year
+        unit_of_measurement: c/kWh
+        state_class: measurement
+        state: >
+          {{ (states('sensor.electricity_spot_price_hours_year') | float / states('sensor.electricity_price_available_hours_year') | float * 100) | round(2) }}
+        availability: "{{ states('sensor.electricity_price_available_hours_year') | float(0) > 0 }}"
       - name: Electricity timing saving this year
         unique_id: electricity_timing_saving_year
         unit_of_measurement: EUR
@@ -95,8 +137,39 @@ template:
           {% set today = states('sensor.electricity_timing_saving_today') | float(0) if trigger.id == 'close_day' else 0 %}
           {{ (this.state | float(0) + today) | round(2) }}
 
+  # Prices each import meter update at the current spot price. The last priced
+  # reading is kept as an attribute, so energy imported while the price was
+  # unavailable is priced when it returns, and restarts lose nothing.
+  - triggers:
+      - trigger: state
+        entity_id: sensor.cumulative_active_import
+    sensor:
+      - name: Electricity spot cost total
+        unique_id: electricity_spot_cost_total
+        unit_of_measurement: EUR
+        device_class: monetary
+        state_class: total
+        state: >
+          {% set reading = trigger.to_state.state | float(none) %}
+          {% set last = this.attributes.last_import | default('') | float(none) %}
+          {% set price = states('sensor.electricity_spot_price') | float(none) %}
+          {% set total = this.state | float(0) %}
+          {% if reading is not none and last is not none and price is not none and reading >= last %}
+            {{ (total + (reading - last) * price) | round(6) }}
+          {% else %}
+            {{ total }}
+          {% endif %}
+        attributes:
+          last_import: >
+            {% set reading = trigger.to_state.state | float(none) %}
+            {% set last = this.attributes.last_import | default('') | float(none) %}
+            {% set price = states('sensor.electricity_spot_price') | float(none) %}
+            {{ reading if reading is not none and (price is not none or last is none or reading < last) else last }}
+
 sensor:
   # The price is a step function, so left-Riemann integration is exact.
+  # Integration only advances on a source state change; max_sub_interval keeps
+  # it advancing while the source holds still (availability stays at 1).
   - platform: integration
     name: Electricity price hours
     unique_id: electricity_price_hours
@@ -104,6 +177,17 @@ sensor:
     method: left
     unit_time: h
     round: 6
+    max_sub_interval:
+      minutes: 5
+  - platform: integration
+    name: Electricity spot price hours
+    unique_id: electricity_spot_price_hours
+    source: sensor.electricity_spot_price
+    method: left
+    unit_time: h
+    round: 6
+    max_sub_interval:
+      minutes: 5
   - platform: integration
     name: Electricity price available hours
     unique_id: electricity_price_available_hours
@@ -111,6 +195,8 @@ sensor:
     method: left
     unit_time: h
     round: 6
+    max_sub_interval:
+      minutes: 5
 
 utility_meter:
   grid_import_day:
@@ -155,6 +241,21 @@ utility_meter:
   electricity_price_hours_year:
     source: sensor.electricity_price_hours
     cycle: yearly
+  electricity_spot_price_hours_month:
+    source: sensor.electricity_spot_price_hours
+    cycle: monthly
+  electricity_spot_price_hours_year:
+    source: sensor.electricity_spot_price_hours
+    cycle: yearly
+  # Spot prices can be negative, so the cost can decrease.
+  electricity_spot_cost_month:
+    source: sensor.electricity_spot_cost_total
+    cycle: monthly
+    net_consumption: true
+  electricity_spot_cost_year:
+    source: sensor.electricity_spot_cost_total
+    cycle: yearly
+    net_consumption: true
   electricity_price_available_hours_month:
     source: sensor.electricity_price_available_hours
     cycle: monthly
